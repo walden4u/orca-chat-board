@@ -708,9 +708,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Reply box: what you typed goes to that chat's terminal as your prompt. Nothing else ever sends input.
   // Pictures pasted into the reply box arrive in pieces and wait here until Send.
-  handle('attach.put', ({ id, type, data, at }) => ({
-    result: putAttachment(String(id), String(type), String(data ?? ''), Date.now(), at === undefined || at === null ? undefined : Number(at))
-  }))
+  handle('attach.put', ({ id, type, data, at }) => {
+    const result = putAttachment(String(id), String(type), String(data ?? ''), Date.now(), at === undefined || at === null ? undefined : Number(at), (m) => orca.log(m))
+    if (result !== 'ok') orca.log(`picture ${String(id).slice(0, 64)} not taken: ${result}`)
+    return { result }
+  })
   handle('attach.drop', ({ id }) => {
     dropAttachment(String(id))
     return null

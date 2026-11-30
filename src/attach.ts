@@ -37,13 +37,19 @@ const MAX_PIECES = 4096
  * (a board shown from another machine sends each in a command of its own) come in any order.
  * Answers why not when it is refused.
  */
-export function putAttachment(id: string, type: string, data: string, now: number, at?: number): 'ok' | 'type' | 'size' | 'count' {
+export function putAttachment(id: string, type: string, data: string, now: number, at?: number, note?: (message: string) => void): 'ok' | 'type' | 'size' | 'count' {
   for (const [k, p] of pending) if (now - p.at > PENDING_MS) pending.delete(k)
   if (!isImageType(type) || !/^[\w-]{1,64}$/.test(id) || !/^[A-Za-z0-9+/=]*$/.test(data)) return 'type'
   if (at !== undefined && !(Number.isInteger(at) && at >= 0 && at < MAX_PIECES)) return 'type'
   let entry = pending.get(id)
   if (!entry) {
-    if (pending.size >= MAX_PENDING) return 'count'
+    // Full of pictures nobody sent or took back (seen on 2026-11-30: eight of them, and every new
+    // picture was refused for half an hour): the one untouched longest goes, the new one is taken.
+    while (pending.size >= MAX_PENDING) {
+      const [oldest, was] = [...pending].reduce((a, b) => (b[1].at < a[1].at ? b : a))
+      pending.delete(oldest)
+      note?.(`picture ${oldest} was never sent (${Math.round((now - was.at) / 1000)} s old, ${was.size} chars): forgotten for a new one`)
+    }
     entry = { type, parts: [], size: 0, at: now }
     pending.set(id, entry)
   }

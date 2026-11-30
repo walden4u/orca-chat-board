@@ -723,6 +723,11 @@ test('pictures attached in the reply box are pasted as file paths before the tex
   // A piece that never came: the picture is not sent as half of itself.
   await worker.request('attach.put', { id: 'pic-4', type: 'image/png', data: png.slice(40), at: 1 })
   assert.deepEqual(await worker.request('chat.send', { key: 'tab1', text: '', images: ['pic-4'] }), { ok: false, error: 'image-lost' })
+  // Pictures nobody sent do not shut new ones out: the oldest of them goes.
+  for (let i = 0; i < 9; i++) assert.deepEqual(await worker.request('attach.put', { id: `left-${i}`, type: 'image/png', data: png }), { result: 'ok' })
+  assert.deepEqual(await worker.request('chat.send', { key: 'tab1', text: '', images: ['left-8'] }), { ok: true, error: null })
+  unlinkSync(sends().at(-2)![0]!.slice('--text=\x1b[200~'.length, -'\x1b[201~'.length))
+  assert.deepEqual(await worker.request('chat.send', { key: 'tab1', text: '', images: ['left-0'] }), { ok: false, error: 'image-lost' })
   await worker.deactivate()
 })
 
