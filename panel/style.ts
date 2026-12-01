@@ -244,6 +244,9 @@ input:focus, textarea:focus, button:focus-visible, .card:focus-visible {
   border-bottom: 1px solid var(--orca-border); }
 .reply-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .reply-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* The title's pencil and the field it opens: one of title and field shows at a time. */
+.reply-head [hidden] { display: none; }
+.reply-name { flex: 1; min-width: 0; font: inherit; font-weight: 600; }
 .reply-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px;
   user-select: text; }
 .reply-body > * { flex: none; }
