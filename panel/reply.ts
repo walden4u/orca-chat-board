@@ -71,6 +71,8 @@ export type ReplyHandlers = {
   onNext: () => void
   /** You are done with this chat: it is unchecked, and the box is closed. */
   onFinish: () => void
+  /** The chat's new name, written in the box's title (its pencil). */
+  onRename: (label: string) => void
   /** Closed by hand (✕, Escape, a click outside). */
   onClosed: () => void
   /**
@@ -342,6 +344,39 @@ export function openReply(target: ReplyTarget, handlers: ReplyHandlers): void {
   const title = node('span', 'reply-title', target.title)
   title.title = t.showChat
   head.append(title)
+  // The chat is renamed here too, not only in its card's editor (asked for on 2026-12-01): the
+  // pencil turns the title into a field. Enter keeps the name (the Orca tab is renamed), Escape
+  // or leaving the field keeps the old one. A click on the title still shows the chat.
+  const rename = node('button', 'ghost reply-rename', '✎')
+  rename.title = t.renameChat
+  rename.setAttribute('aria-label', t.renameChat)
+  const nameField = node('input', 'reply-name')
+  nameField.hidden = true
+  nameField.setAttribute('aria-label', t.renameChat)
+  let name = target.title
+  const endRename = (keep: boolean) => {
+    if (nameField.hidden) return
+    const next = nameField.value.trim()
+    nameField.hidden = true
+    title.hidden = false
+    rename.hidden = false
+    if (keep && next && next !== name) {
+      name = next
+      title.textContent = next
+      handlers.onRename(next)
+    }
+    if (open && !readOnly) input.focus()
+  }
+  rename.onclick = () => {
+    nameField.value = name
+    title.hidden = true
+    rename.hidden = true
+    nameField.hidden = false
+    nameField.focus()
+    nameField.select()
+  }
+  nameField.onblur = () => endRename(false)
+  head.append(nameField, rename)
   if (target.workspace) head.append(node('span', 'chip ws', target.workspace))
   head.append(waiting, toChat, shut)
 
@@ -683,6 +718,17 @@ export function openReply(target: ReplyTarget, handlers: ReplyHandlers): void {
     showSlash()
   })
   const onKey = (e: KeyboardEvent) => {
+    // In the field of the chat's name: Enter keeps it, Escape does not, and no key there is the
+    // box's (Escape would close it, the arrows would walk on). Not in the middle of a syllable.
+    if (e.target === nameField) {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        endRename(e.key === 'Enter')
+      }
+      return
+    }
     // The list of commands is open: up and down go through it, Enter or Tab takes the row they
     // are on (a command is filled in; Enter sends once the field holds a command's whole name),
     // Escape closes the list and leaves the box open.
@@ -859,7 +905,7 @@ export function openReply(target: ReplyTarget, handlers: ReplyHandlers): void {
   const onShown = () => {
     if (document.visibilityState !== 'visible') return
     setTimeout(() => {
-      if (open && !readOnly && !busy && document.activeElement !== input) input.focus()
+      if (open && !readOnly && !busy && nameField.hidden && document.activeElement !== input) input.focus()
       // Orca gave the keys back to this panel by itself (it had them when you left): the mouse
       // that was waiting for you to come back has nothing left to do, and must not move.
       if (open && taking && hasKeys()) {
@@ -957,7 +1003,7 @@ export function openReply(target: ReplyTarget, handlers: ReplyHandlers): void {
         return
       }
       shutBox()
-      handlers.onSent(target.title)
+      handlers.onSent(name)
       return
     }
     input.readOnly = false
@@ -1231,7 +1277,7 @@ export function openReply(target: ReplyTarget, handlers: ReplyHandlers): void {
       clearTimeout(note)
       if (status.textContent === t.showingChat) status.textContent = ''
     }).then((moved) => {
-      if (open && !readOnly && !busy && document.activeElement !== input) input.focus()
+      if (open && !readOnly && !busy && nameField.hidden && document.activeElement !== input) input.focus()
       if (moved) setTimeout(() => void takeBack(false, true), 150)
       // The keys can leave again in the moments after (a chat shown just before this one arrives
       // late, or the tab takes them once it is drawn): looked at a few times more.
@@ -1314,7 +1360,7 @@ export function openReply(target: ReplyTarget, handlers: ReplyHandlers): void {
     if (commandAt && working && Date.now() - commandAt < COMMAND_TURN_MS && !busy && !input.value.trim() && !pictures.length) {
       commandAt = 0
       shutBox()
-      handlers.onSent(target.title)
+      handlers.onSent(name)
       return
     }
     showHint()

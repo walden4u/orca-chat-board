@@ -459,6 +459,14 @@ function showReply(c: CardView, how: 'click' | 'auto' | 'next' | 'arrow' = 'clic
         leftUnanswered(c.key)
         openNextWaiting(true)
       },
+      // The pencil by the box's title: the same as the name in the card's editor.
+      onRename: (label) => {
+        trace(`reply ${id}: renamed`)
+        const card = view?.cards.find((x) => x.key === c.key)
+        if (card) card.label = label // show the new name while the tab is renamed
+        render()
+        void request<BoardView>('card.update', { key: c.key, label }).then((v) => setView(v))
+      },
       onFinish: () => {
         trace(`reply left ${id}: finished, unchecked`)
         markSeen(c.key)
