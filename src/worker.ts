@@ -83,6 +83,8 @@ const ATTACH_SETTLE_MS = 600
 /** How long a reopened Claude gets to show its prompt before /resume is typed anyway. */
 const REOPEN_WAIT_MS = 12_000
 const REOPEN_POLL_MS = 1500
+/** After `/resume`, Claude puts its own title on the tab: a name given from the board goes on after it. */
+const RENAME_AFTER_RESUME_MS = 4000
 /** Seen once: Orca refused that /resume with "terminal_not_writable". It is asked for a few times more. */
 const REOPEN_SEND_RETRIES = 5
 /** Terminal output this much newer than Orca's record of the chat: the record is behind. */
@@ -631,7 +633,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         else await renameTerminal(handle, patch.label.trim())
         const { label: _label, ...rest } = patch
         await serial(refresh)
-        return mutate((s) => updateCard(s, patch.key, { ...rest, label: '' }))
+        // A terminal tab's name lives only as long as the tab: kept, for the tab it opens in again.
+        const named = sessionId ? undefined : patch.label.trim()
+        return mutate((s) => updateCard(s, patch.key, { ...rest, label: '', named }))
       } catch (err) {
         orca.log(`terminal rename failed: ${(err as Error).message}`)
       }
@@ -1026,6 +1030,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       const known = !!card.resume && (await sessionSaved(card.resume)) !== false
       await sendToTerminal(handle, known ? `/resume ${card.resume}` : '/resume', REOPEN_SEND_RETRIES)
       await resync()
+      if (card.named) {
+        await new Promise((done) => setTimeout(done, RENAME_AFTER_RESUME_MS))
+        await renameTerminal(handle, card.named)
+        orca.log(`reopened chat named "${card.named.slice(0, 60)}" again`)
+        await resync()
+      }
     })().catch((err) => orca.log(`reopen failed: ${(err as Error).message.split('\n').pop()}`))
   }
 

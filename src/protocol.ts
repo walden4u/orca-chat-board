@@ -97,6 +97,11 @@ export type StoredCard = {
    * the chat is opened again as that conversation, without Claude's list to pick from.
    */
   resume?: string
+  /**
+   * The name a terminal chat's tab was given from the board. Orca keeps it on that tab only: when
+   * the chat is opened again in a new tab (after a restart, out of the archive), it goes on that one.
+   */
+  named?: string
   closed: boolean
   closedAt: number | null
   /** When the agent finished (or started waiting) while you were not looking; null once seen. */

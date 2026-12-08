@@ -768,6 +768,35 @@ test('an archived Claude chat opens again in a tab Orca starts, and its card mov
   await worker.deactivate()
 })
 
+test('a chat renamed from the board gets its name back on the tab it opens in again', async () => {
+  const calls: string[][] = []
+  let live = [term(1)]
+  setOrcaRunner(async (args) => {
+    calls.push(args)
+    if (args[0] === 'terminal' && args[1] === 'list') return JSON.stringify({ ok: true, result: { terminals: live, visualLayouts: [] } })
+    if (args[0] === 'terminal' && args[1] === 'rename') return JSON.stringify({ ok: true, result: {} })
+    if (args[0] === 'agent' && args[1] === 'launch') {
+      live = [term(9, { title: 'Claude Code' })]
+      return JSON.stringify({ ok: true, result: { outcome: { kind: 'terminal', handle: 'term_9' } } })
+    }
+    if (args[1] === 'read') return JSON.stringify({ ok: true, result: { terminal: { tail: ['❯ Try "fix it"'] } } })
+    if (args[1] === 'send') return JSON.stringify({ ok: true, result: { send: { accepted: true } } })
+    if (args[1] === 'ps') return JSON.stringify({ ok: true, result: { worktrees: [] } })
+    throw new Error(`unexpected ${args.join(' ')}`)
+  })
+  const worker = await mountWorker(main, { host: host() })
+  await worker.request('board.get', { refresh: true })
+  await worker.request('card.update', { key: 'tab1', label: '내 이름' })
+  live = []
+  await worker.request('board.get', { refresh: true })
+  assert.deepEqual(await worker.request('chat.reopen', { key: 'tab1' }), { ok: true, error: null })
+  await new Promise((done) => setTimeout(done, 7000))
+  const renames = calls.filter((c) => c[1] === 'rename')
+  assert.deepEqual(renames.at(-1), ['terminal', 'rename', '--terminal', 'term_9', '--title', '내 이름', '--json'])
+  assert.ok(calls.indexOf(renames.at(-1)!) > calls.findIndex((c) => c[1] === 'send'))
+  await worker.deactivate()
+})
+
 test('with "open last chats again" off, a chat taken out of the archive still opens as its own conversation', async () => {
   const ID = '11111111-2222-3333-4444-555555555555'
   const calls: string[][] = []
