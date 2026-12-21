@@ -20,6 +20,8 @@ export type LiveTerminal = {
    * again (2026-11-19). The server's web client has no tab for it either.
    */
   orphaned?: boolean
+  /** Of such a terminal: the pane it was in (`<tab id>:<leaf>`), which Orca's record of its chat goes on using. */
+  recordedPaneKey?: string | null
 }
 
 const COLUMN_TITLES = {

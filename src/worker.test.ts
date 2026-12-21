@@ -1511,3 +1511,46 @@ test('the commands for "/" are read from Claude\'s folders once, and again only 
   await next.deactivate()
   delete env['CLAUDE_CONFIG_DIR']
 })
+
+test('a chat no tab holds is given one to be shown elsewhere, and its old key goes on working', async () => {
+  const pty = `${WT}@@p1`
+  const old = `pty:${pty}`
+  let live = [term(1, { tabId: old, orphaned: true, recordedPaneKey: 'tabA:leaf' })]
+  const calls: string[][] = []
+  setOrcaRunner(async (args) => {
+    calls.push(args)
+    if (args[1] === 'list') return JSON.stringify({ ok: true, result: { terminals: live, visualLayouts: [] } })
+    if (args[1] === 'switch') {
+      live = [term(1, { tabId: 'tabA' })]
+      return JSON.stringify({ ok: true, result: {} })
+    }
+    if (args[1] === 'ps') {
+      const agents = [{ paneKey: 'tabA:leaf', state: 'done', prompt: 'asked', lastAssistantMessage: 'answered', updatedAt: 1000 }]
+      return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: WT, agents }] } })
+    }
+    throw new Error(`unexpected ${args.join(' ')}`)
+  })
+  const worker = await mountWorker(main, { host: host({ board: undefined, orcaRun: undefined }) })
+  await worker.request('board.get', { refresh: true })
+  // Without its tab its record is found all the same, by the pane it was in.
+  assert.equal(((await worker.request('chat.preview', { key: old })) as { message: string | null }).message, 'answered')
+  await worker.request('card.update', { key: old, note: 'mine' })
+  assert.deepEqual(await worker.request('chat.tab', { key: old }), { key: 'tabA' })
+  const switches = calls.filter((c) => c[1] === 'switch').length
+  // Asked again by the old key: it has its tab, nothing is switched.
+  assert.deepEqual(await worker.request('chat.tab', { key: old }), { key: 'tabA' })
+  assert.equal(calls.filter((c) => c[1] === 'switch').length, switches)
+  const v = (await worker.request('card.update', { key: old, note: 'still mine' })) as BoardView
+  assert.deepEqual(v.cards.map((c) => [c.key, c.note, c.closed]), [['tabA', 'still mine', false]])
+  await worker.deactivate()
+})
+
+test('a chat that Orca gives no tab keeps its key', async () => {
+  const old = `pty:${WT}@@p1`
+  fakeCli(() => [term(1, { tabId: old, orphaned: true })])
+  const worker = await mountWorker(main, { host: host() })
+  await worker.request('board.get', { refresh: true })
+  assert.deepEqual(await worker.request('chat.tab', { key: old }), { key: old })
+  assert.deepEqual(await worker.request('chat.tab', { key: 'tab7' }), { key: 'tab7' })
+  await worker.deactivate()
+})

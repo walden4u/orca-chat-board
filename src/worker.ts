@@ -83,6 +83,10 @@ const ATTACH_SETTLE_MS = 600
 /** How long a reopened Claude gets to show its prompt before /resume is typed anyway. */
 const REOPEN_WAIT_MS = 12_000
 const REOPEN_POLL_MS = 1500
+/** What Orca puts before the pty id for the tab id of a terminal that no tab holds. */
+const NO_TAB_PREFIX = 'pty:'
+/** Looks at whether such a terminal has its tab, after it was asked for: the window takes a moment. */
+const TAB_LOOKS_MS = [300, 700, 1000, 1500, 2000]
 /** After `/resume`, Claude puts its own title on the tab: a name given from the board goes on after it. */
 const RENAME_AFTER_RESUME_MS = 4000
 /** Seen once: Orca refused that /resume with "terminal_not_writable". It is asked for a few times more. */
@@ -139,6 +143,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Live handle and last output of each card key, from the latest listing. */
   let handles: Record<string, string> = {}
   let lastOutput: Record<string, number> = {}
+  /** The tab of each terminal by its pty id, from the latest listing. */
+  let tabOfPty: Record<string, string> = {}
+  /** The tab a chat without one was in (see `recordedPaneKey`), by card key. */
+  let recordedTab: Record<string, string> = {}
   let lastError: string | null = null
   let refreshedAt = 0
   /** Chat tabs from the last `orca worktree ps`, reused by light refreshes. */
@@ -160,7 +168,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Every panel handler by name: the door for a board on another machine answers with the same ones. */
   const handlers = new Map<string, RemoteHandler>()
-  const handle = ((name: string, fn: RemoteHandler) => {
+  const handle = ((name: string, given: RemoteHandler) => {
+    // A chat without a tab has the key `pty:<its pty>` until it gets one. A reply box opened before
+    // that goes on asking by the old key: it is answered for the card the chat has now.
+    const fn = ((input: { key?: unknown } | null | undefined) => {
+      const key = input?.key
+      const now = typeof key === 'string' && key.startsWith(NO_TAB_PREFIX) && !handles[key] ? tabOfPty[key.slice(NO_TAB_PREFIX.length)] : undefined
+      return (given as (input: unknown) => unknown)(now ? { ...input, key: now } : input)
+    }) as RemoteHandler
     handlers.set(name, fn)
     return (orca.panels.handle as unknown as (name: string, fn: RemoteHandler) => unknown)(name, fn)
   }) as unknown as typeof orca.panels.handle
@@ -514,6 +529,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       state = merged.state
       handles = merged.handles
       lastOutput = merged.lastOutput
+      tabOfPty = Object.fromEntries(chats.filter((t) => t.ptyId).map((t) => [t.ptyId, t.tabId]))
+      recordedTab = Object.fromEntries(terminals.filter((t) => t.orphaned && t.recordedPaneKey).map((t) => [t.tabId, t.recordedPaneKey!.split(':')[0]!]))
       folders = Object.fromEntries(chats.map((t) => [t.tabId, t.worktreePath]))
       goals = (await goalModeOn()) ? Object.fromEntries([...new Set(Object.values(folders))].map((folder) => [folder, goalIn(folder)])) : {}
       // A review still marked as running, with no judge at work: the worker was reloaded under it.
@@ -690,7 +707,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (shown && !found.menu) found.suggestion = suggestionOf(shown.rows, shown.draft)
       for (const w of agents) {
         for (const a of w.agents ?? []) {
-          if (a.parentPaneKey || a.paneKey.split(':')[0] !== key) continue
+          if (a.parentPaneKey || a.paneKey.split(':')[0] !== (recordedTab[key] ?? key)) continue
           found.prompt = a.prompt || null
           found.message = a.lastAssistantMessage || null
           found.at = a.updatedAt ?? null
@@ -1128,6 +1145,31 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('board.keys', () => {
     orca.log('command board.keys ran')
     orca.panels.post('keys.bring', null)
+  })
+
+  // Asked by the board on another machine before it shows a chat in the web client, which only has
+  // the tabs of Orca's window. Looking after Orca's start alone missed some (2026-12-09, 2026-12-21).
+  handle('chat.tab', async ({ key }) => {
+    if (!key.startsWith(NO_TAB_PREFIX)) return { key }
+    if (!handles[key]) await serial(() => refresh())
+    const handle = handles[key]
+    if (!handle) return { key: tabOfPty[key.slice(NO_TAB_PREFIX.length)] ?? key }
+    const began = Date.now()
+    try {
+      await switchTerminal(handle)
+      for (const wait of TAB_LOOKS_MS) {
+        await new Promise((done) => setTimeout(done, wait))
+        const t = (await listTerminals()).terminals.find((x) => x.handle === handle)
+        if (!t || t.orphaned || t.tabId === key) continue
+        await resync()
+        orca.log(`gave chat ${t.tabId.slice(0, 8)} a tab to be shown on another machine, in ${Date.now() - began} ms`)
+        return { key: t.tabId }
+      }
+      orca.log(`a chat without a tab did not get one in ${Date.now() - began} ms (${handle})`)
+    } catch (err) {
+      orca.log(`a chat without a tab did not get one: ${(err as Error).message.split('\n').pop()}`)
+    }
+    return { key }
   })
 
   handle('chat.focus', async ({ key }) => {

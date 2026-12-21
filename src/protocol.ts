@@ -231,6 +231,11 @@ declare module 'orca' {
      * see `KeysOp` in keys.ts. Answers this Orca's own panel, never a board on another machine.
      */
     'keys.click': { input: { op: 'warm' | 'mark' | 'click' | 'click-idle' | 'move' | 'move-now' | 'restore' | 'cancel' }; output: { ok: boolean } }
+    /**
+     * The card key to show a chat by in the web client: a chat no tab of Orca's window holds (key
+     * `pty:…`) is given its tab first, and its card moves to that tab's key. Still `pty:…`: Orca did not.
+     */
+    'chat.tab': { input: { key: string }; output: { key: string } }
     /** Shows the chat's terminal tab in Orca. */
     'chat.focus': { input: { key: string }; output: { ok: boolean; error: 'closed' | string | null } }
     /**
