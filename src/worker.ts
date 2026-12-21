@@ -112,6 +112,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     'no-workspace': '웹 화면의 목록에 이 대화의 워크스페이스가 없습니다.',
     'workspace-not-opened': '웹 화면에서 이 대화의 워크스페이스가 열리지 않았습니다.',
     'no-tab': '웹 화면에 이 대화의 탭이 없습니다.',
+    'tab-not-given': 'L1의 Orca가 이 대화에 탭을 붙이지 못해 띄울 수 없습니다. 답장은 여기서 그대로 보낼 수 있습니다.',
     'tab-not-active': '웹 화면에서 이 대화의 탭으로 바뀌지 않았습니다.'
   }
 
@@ -148,7 +149,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   const SHOW_STALE_MS = 20_000
 
   async function showHere(key: string): Promise<Shown | null> {
-    const place = placeOf[key]
+    // A chat without a tab on the server has the key `pty:<workspace id>@@<n>`. Its box may outlive
+    // that key (the card moves to the tab's), so its workspace is read from the key itself then.
+    const place = placeOf[key] ?? (key.startsWith('pty:') ? { handle: null, chatTab: false, worktreeId: key.slice(4).replace(/@@[^@]*$/, '') } : undefined)
     if (!place || !place.worktreeId) return null
     const mine = ++lastAsked
     const asked = Date.now()
@@ -173,6 +176,16 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function showNow(key: string, place: Place): Promise<Shown | null> {
     const began = Date.now()
+    // The web client only has the tabs of the server's window: this chat is given one there first.
+    if (key.startsWith('pty:')) {
+      const old = key
+      key = await ask('chat.tab', { key }).then((r) => String((r as { key?: unknown } | null)?.key || old), () => old)
+      if (key.startsWith('pty:')) {
+        tellServer(`chat ${key.slice(0, 8)} not shown here: no tab given in ${Date.now() - began} ms`)
+        return { ok: false, error: WHY['tab-not-given']! }
+      }
+      sawHere(key)
+    }
     const attempt = async (): Promise<string> => {
       try {
         // A card's key is its tab's id on the server, which the web client's tabs carry too.
