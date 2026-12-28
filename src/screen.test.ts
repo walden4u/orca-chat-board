@@ -1,6 +1,6 @@
 // What an agent's screen says: the lists it asks you to pick from.
 import { assert, test } from 'orca/testing'
-import { keysFor, keysForKey, looksBusy, menuOf } from './screen.ts'
+import { keysFor, keysForKey, looksBusy, menuOf, recordOnScreen } from './screen.ts'
 
 // Screens as `orca terminal read --screen` gave them (Claude Code 2.1.327, 2026-11-18).
 const RESUME = [
@@ -229,4 +229,20 @@ test('the keys a list names under its options: a setting to adjust, and the line
   const asked = menuOf(['Do you want to proceed?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel · Tab to amend'])!
   assert.deepEqual(asked.keys, [{ press: 'esc', says: 'Esc to cancel', row: 0 }])
   assert.equal(keysForKey(asked, 'enter'), null)
+})
+
+test("the record's last message on the screen says the record is not behind", () => {
+  const message = '아니요, 지금은 **멈춰** 있습니다.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n막걸리잔·타월 사진은 2단계를 만드는 동안 넣으셔도 됩니다. 다만 제가 서버를 다시 켜는 몇 초 동안은 화면이 안 열릴 수 있습니다.'
+  const rows = [
+    '● 아니요, 지금은 멈춰 있습니다.',
+    '  막걸리잔·타월 사진은 2단계를 만드는 동안 넣으셔도 됩니다. 다만 제가 서버를 다시 켜는 몇 초 동안은 화면이 안 열릴 수',
+    '  있습니다.',
+    '✻ Churned for 10m 4s · done 2:27 PM',
+    '❯',
+    '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents'
+  ]
+  assert.equal(recordOnScreen(message, rows), true)
+  assert.equal(recordOnScreen('An answer from an hour ago, long gone.', rows), false)
+  assert.equal(recordOnScreen('ok', rows), null)
+  assert.equal(recordOnScreen(null, rows), null)
 })

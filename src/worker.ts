@@ -51,7 +51,7 @@ import { newToken, openDoor, type OpenDoor, type RemoteDoor, type RemoteHandler 
 /** Storage key of the token a board on another machine must send; there once that board asked. */
 const REMOTE_TOKEN_KEY = 'remoteToken'
 import { readWorkspaceStatusNames } from './profile.ts'
-import { keysFor, keysForKey, looksBusy, menuOf, suggestionOf, type ScreenMenu } from './screen.ts'
+import { keysFor, keysForKey, looksBusy, menuOf, recordOnScreen, suggestionOf, type ScreenMenu } from './screen.ts'
 import { applyWorkspaceStatuses, editSyncedColumns, moveWorkspaceCards } from './sync.ts'
 import { changedFiles, changesNote, clipDiff, draftReply, isKorean, judgeArgs, judgePrompt, readJudgeOutput, tailOf } from './judge.ts'
 import { folderIsHere, readTextFile, runTool } from './tools.ts'
@@ -716,7 +716,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Some sessions stop reporting to Orca (started before it restarted, say) and their record
       // stays at an old exchange while the terminal goes on. Then the screen itself is the news.
       const term = live?.terminals.find((t) => t.handle === handles[key])
-      if (term && shown && (term.lastOutputAt ?? 0) - (found.at ?? 0) > STALE_RECORD_MS) {
+      // Output after the record is not enough: background agents keep printing after the turn ended.
+      const behind = !!term && !!shown && (term.lastOutputAt ?? 0) - (found.at ?? 0) > STALE_RECORD_MS && recordOnScreen(found.message, shown.rows) !== true
+      if (behind && shown) {
         const rows = [...shown.rows]
         while (rows.length && !rows[rows.length - 1]!.trim()) rows.pop()
         found.screen = rows.map((r) => r.trimEnd()).join('\n').slice(-MAX_SCREEN_CHARS) || null

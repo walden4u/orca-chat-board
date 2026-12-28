@@ -244,3 +244,19 @@ export function looksBusy(rows: readonly string[]): boolean {
     // The spinner line starts with the spinner's glyph, never with a prompt mark: that is your own line.
     .some((row) => /esc to (interrupt|cancel)/i.test(row) || /^\s*[^\w\s❯>›$#]\s+\S+…\s+\(.*\b\d+s\b/u.test(row))
 }
+
+/** Letters and digits only: the record's markdown and the screen's wrapping and indents fall away. */
+const bare = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, '')
+
+/**
+ * Whether the agent's last message in Orca's record is on the screen: then the record is not behind,
+ * whatever else the terminal prints (background agents redraw its status line long after the turn,
+ * 2026-12-28). Looked for by the end of its last line that is not a table row; null when the message
+ * gives nothing to look for.
+ */
+export function recordOnScreen(message: string | null, rows: readonly string[]): boolean | null {
+  const lines = (message ?? '').split('\n').filter((l) => !l.trim().startsWith('|') && bare(l))
+  const tail = bare(lines.at(-1) ?? '').slice(-30)
+  if (tail.length < 8) return null
+  return bare(rows.join('')).includes(tail)
+}
