@@ -2,7 +2,7 @@
 // this looks at a file Orca owns: the database its agent hooks report to, read-only. Anything
 // unexpected (another Orca version, a locked file) means "unknown": chats are then opened again
 // with Claude's own list to pick from, as before.
-import { existsSync, readdirSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync } from 'node:fs'
 import { envGet, joinPath, type OrcaHost } from './cli.ts'
 import { userDataDir } from './profile.ts'
 
@@ -86,5 +86,102 @@ async function readHookDatabase(): Promise<Record<string, string>> {
     return sessionsOf(rows.map((r) => (typeof r.value === 'string' ? r.value : '')))
   } finally {
     db.close()
+  }
+}
+
+/** Your last prompt and the agent's last answer in a conversation, with when that answer was written. */
+export type Exchange = { prompt: string | null; message: string | null; at: number | null }
+
+type Entry = {
+  type?: unknown
+  isSidechain?: unknown
+  isMeta?: unknown
+  timestamp?: unknown
+  message?: { content?: unknown } | null
+}
+
+/** The text parts of an entry's content; none when it carries a tool's result (not something you said). */
+function textOf(content: unknown): string | null {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return null
+  const parts = content as { type?: unknown; text?: unknown }[]
+  if (parts.some((p) => p?.type === 'tool_result')) return null
+  const text = parts.filter((p) => p?.type === 'text' && typeof p.text === 'string').map((p) => p.text as string).join('\n')
+  return text || null
+}
+
+/**
+ * The last exchange in the lines of a Claude Code conversation file (`<session>.jsonl`): the last
+ * prompt you typed and the last answer after it. Sub-agents' lines, Claude's own notes and command
+ * output (they start with a tag) are not yours. Lines that do not parse (a cut first line) are skipped.
+ */
+export function exchangeOf(lines: readonly string[]): Exchange | null {
+  let prompt: string | null = null
+  let message: string | null = null
+  let at: number | null = null
+  for (const line of lines) {
+    let e: Entry
+    try {
+      e = JSON.parse(line) as Entry
+    } catch {
+      continue
+    }
+    if (!e || e.isSidechain === true || e.isMeta === true) continue
+    const text = textOf(e.message?.content)?.trim()
+    if (!text) continue
+    if (e.type === 'user' && !text.startsWith('<')) {
+      prompt = text
+      message = null
+      at = null
+    } else if (e.type === 'assistant') {
+      message = text
+      const t = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : NaN
+      at = Number.isFinite(t) ? t : null
+    }
+  }
+  return prompt || message ? { prompt, message, at } : null
+}
+
+/** How much of the end of a conversation file is read: files run to megabytes, the last exchange is at the end. */
+const EXCHANGE_TAIL_BYTES = 512 * 1024
+
+type ExchangeReader = (id: string) => Promise<Exchange | null>
+
+let exchangeReader: ExchangeReader = readExchange
+
+/** Tests swap Claude's conversation files for a fake. */
+export function setExchangeReader(next: ExchangeReader | null): void {
+  exchangeReader = next ?? readExchange
+}
+
+/** The last exchange of a Claude Code session from its file on disk; null when there is none to read. */
+export function lastExchange(id: string): Promise<Exchange | null> {
+  return exchangeReader(id)
+}
+
+/** The file read last and what it said, while it has not changed. */
+let lastRead: { path: string; size: number; mtime: number; exchange: Exchange | null } | null = null
+
+async function readExchange(id: string): Promise<Exchange | null> {
+  const host: OrcaHost = { platform: process.platform, env: process.env }
+  const home = envGet(host, host.platform === 'win32' ? 'USERPROFILE' : 'HOME')
+  if (!home || !SESSION_ID.test(id)) return null
+  const projects = joinPath(host, home, '.claude', 'projects')
+  const path = readdirSync(projects)
+    .map((name) => joinPath(host, projects, name, `${id}.jsonl`))
+    .find((p) => existsSync(p))
+  if (!path) return null
+  const fd = openSync(path, 'r')
+  try {
+    const { size, mtimeMs } = fstatSync(fd)
+    if (lastRead && lastRead.path === path && lastRead.size === size && lastRead.mtime === mtimeMs) return lastRead.exchange
+    const length = Math.min(size, EXCHANGE_TAIL_BYTES)
+    const buf = new Uint8Array(length)
+    readSync(fd, buf, 0, length, size - length)
+    const exchange = exchangeOf(new TextDecoder().decode(buf).split('\n'))
+    lastRead = { path, size, mtime: mtimeMs, exchange }
+    return exchange
+  } finally {
+    closeSync(fd)
   }
 }

@@ -57,7 +57,7 @@ import { changedFiles, changesNote, clipDiff, draftReply, isKorean, judgeArgs, j
 import { folderIsHere, readTextFile, runTool } from './tools.ts'
 import { GOAL_FILE, parseGoalFile } from './goal.ts'
 import { joinPath, orcaRuntimeId } from './cli.ts'
-import { readClaudeSessions, sessionSaved } from './sessions.ts'
+import { lastExchange, readClaudeSessions, sessionSaved } from './sessions.ts'
 import { keys, keysWhy, markedSpot, setMarkedSpot } from './keys.ts'
 import { folderKey, normalizeSlash, readFolderCommands, readUserCommands, unique, type StoredSlash } from './slash.ts'
 
@@ -711,6 +711,17 @@ export default function activate(orca: OrcaWorkerApi): void {
           found.prompt = a.prompt || null
           found.message = a.lastAssistantMessage || null
           found.at = a.updatedAt ?? null
+        }
+      }
+      // Orca's record of a turn can come without its words (2026-12-28: an empty prompt, no answer,
+      // the state and time right): then they are read from Claude's own file of the conversation.
+      const card = !found.message ? (await loadBoard()).cards[key] : undefined
+      if (card?.resume && card.agent === 'claude' && !card.sessionId) {
+        const ex = await lastExchange(card.resume).catch((err) => (orca.log(`conversation file not read: ${(err as Error).message.split('\n')[0]}`), null))
+        if (ex?.message) {
+          found.prompt = found.prompt ?? ex.prompt
+          found.message = ex.message
+          found.at = Math.max(found.at ?? 0, ex.at ?? 0) || found.at
         }
       }
       // Some sessions stop reporting to Orca (started before it restarted, say) and their record

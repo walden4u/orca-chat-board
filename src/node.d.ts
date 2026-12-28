@@ -29,6 +29,10 @@ declare module 'node:fs' {
   export function readdirSync(path: string): string[]
   export function statSync(path: string): { mtimeMs: number }
   export function unlinkSync(path: string): void
+  export function openSync(path: string, flags: 'r'): number
+  export function fstatSync(fd: number): { size: number; mtimeMs: number }
+  export function readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number): number
+  export function closeSync(fd: number): void
 }
 
 declare module 'node:fs/promises' {

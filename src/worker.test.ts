@@ -3,7 +3,7 @@ import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker.ts'
 import { setOrcaRunner } from './cli.ts'
 import { setToolRunner } from './tools.ts'
-import { sessionsOf, setSessionCheck, setSessionsReader } from './sessions.ts'
+import { exchangeOf, sessionsOf, setExchangeReader, setSessionCheck, setSessionsReader } from './sessions.ts'
 import { setClicker } from './keys.ts'
 import { setSlashDisk } from './slash.ts'
 import { activeTabsByWorktree, cleanTitle, defaultColumns, emptyBoard, mergeChats, moveCard, setColumns, type LiveTerminal } from './board.ts'
@@ -59,7 +59,11 @@ setSessionsReader(noSessions)
 const mouse: string[] = []
 setClicker(async (op) => (mouse.push(op), true))
 
+// Nor its conversation files.
+setExchangeReader(async () => null)
+
 afterEach(() => {
+  setExchangeReader(async () => null)
   setOrcaRunner(null)
   setToolRunner(null)
   setSessionsReader(noSessions)
@@ -1552,5 +1556,49 @@ test('a chat that Orca gives no tab keeps its key', async () => {
   await worker.request('board.get', { refresh: true })
   assert.deepEqual(await worker.request('chat.tab', { key: old }), { key: old })
   assert.deepEqual(await worker.request('chat.tab', { key: 'tab7' }), { key: 'tab7' })
+  await worker.deactivate()
+})
+
+test("the last exchange is read from Claude's conversation file: your prompt, then the answer after it", () => {
+  const line = (o: unknown) => JSON.stringify(o)
+  const lines = [
+    '{"cut in half',
+    line({ type: 'user', message: { content: '첫 질문' } }),
+    line({ type: 'assistant', timestamp: '2026-12-28T05:00:00.000Z', message: { content: [{ type: 'text', text: '첫 답' }] } }),
+    line({ type: 'user', message: { content: [{ type: 'text', text: '지금 만들고 있나?' }, { type: 'image' }] } }),
+    line({ type: 'assistant', message: { content: [{ type: 'tool_use' }] } }),
+    line({ type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } }),
+    line({ type: 'user', isMeta: true, message: { content: 'a note' } }),
+    line({ type: 'user', message: { content: '<local-command-stdout>x</local-command-stdout>' } }),
+    line({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: "a sub-agent's" }] } }),
+    line({ type: 'assistant', timestamp: '2026-12-28T05:17:31.044Z', message: { content: [{ type: 'thinking' }, { type: 'text', text: '아니요, 멈춰 있습니다.' }] } }),
+    line({ type: 'system' })
+  ]
+  assert.deepEqual(exchangeOf(lines), { prompt: '지금 만들고 있나?', message: '아니요, 멈춰 있습니다.', at: Date.parse('2026-12-28T05:17:31.044Z') })
+  // Asked, not answered yet: the prompt alone.
+  assert.deepEqual(exchangeOf(lines.slice(0, 4)), { prompt: '지금 만들고 있나?', message: null, at: null })
+  assert.equal(exchangeOf([]), null)
+})
+
+test("a record without words gets them from the conversation file", async () => {
+  setSessionsReader(async () => ({ tab1: '11111111-2222-3333-4444-555555555555' }))
+  setSessionCheck(async () => true)
+  const asked: string[] = []
+  setExchangeReader(async (id) => (asked.push(id), { prompt: 'p', message: '파일의 답', at: 2000 }))
+  setOrcaRunner(async (args) => {
+    if (args[1] === 'list') return JSON.stringify({ ok: true, result: { terminals: [term(1)], visualLayouts: [] } })
+    if (args[1] === 'ps') {
+      const agents = [{ paneKey: 'tab1:leaf', state: 'done', prompt: '', lastAssistantMessage: null, updatedAt: 1000 }]
+      return JSON.stringify({ ok: true, result: { worktrees: [{ worktreeId: WT, agents }] } })
+    }
+    throw new Error(`unexpected ${args.join(' ')}`)
+  })
+  const worker = await mountWorker(main, { host: host() })
+  await worker.request('board.get', { refresh: true })
+  await new Promise((done) => setTimeout(done, 50))
+  await worker.request('board.get', { refresh: true })
+  const p = (await worker.request('chat.preview', { key: 'tab1' })) as { prompt: string | null; message: string | null; at: number | null }
+  assert.deepEqual([p.prompt, p.message, p.at], ['p', '파일의 답', 2000])
+  assert.deepEqual(asked, ['11111111-2222-3333-4444-555555555555'])
   await worker.deactivate()
 })
