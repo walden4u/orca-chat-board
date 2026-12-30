@@ -49,7 +49,7 @@ const PING_MS = 15_000
  * a board on another machine would otherwise have to keep asking for. Rejects when the machine
  * has no tailnet address or no port can be listened on.
  */
-export function openDoor(handlers: Map<string, RemoteHandler>, token: string): Promise<OpenDoor> {
+export function openDoor(handlers: Map<string, RemoteHandler>, token: string, port: number = PORT): Promise<OpenDoor> {
   const address = tailnetAddress()
   if (!address) return Promise.reject(new Error('This machine has no Tailscale address'))
   const listeners = new Set<{ write(text: string): void; end(): void }>()
@@ -143,13 +143,14 @@ export function openDoor(handlers: Map<string, RemoteHandler>, token: string): P
   return new Promise((resolve, reject) => {
     let fallback = false
     server.on('error', (err: Error & { code?: string }) => {
-      // The usual port is taken (an older worker still going): any free one will do.
-      if (!fallback && err.code === 'EADDRINUSE') {
+      // The usual port is taken (an older worker still going), or Windows holds it back (a range
+      // reserved for Hyper-V, which moves at a restart: 4895-4994 on 2026-12-30): any free one will do.
+      if (!fallback && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
         fallback = true
         server.listen(0, address)
       } else reject(err)
     })
     server.on('listening', () => resolve(open({ address, port: server.address().port, token })))
-    server.listen(PORT, address)
+    server.listen(port, address)
   })
 }

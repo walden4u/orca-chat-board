@@ -50,6 +50,7 @@ import { newToken, openDoor, type OpenDoor, type RemoteDoor, type RemoteHandler 
 
 /** Storage key of the token a board on another machine must send; there once that board asked. */
 const REMOTE_TOKEN_KEY = 'remoteToken'
+const REMOTE_PORT_KEY = 'remotePort'
 import { readWorkspaceStatusNames } from './profile.ts'
 import { keysFor, keysForKey, looksBusy, menuOf, recordOnScreen, suggestionOf, type ScreenMenu } from './screen.ts'
 import { applyWorkspaceStatuses, editSyncedColumns, moveWorkspaceCards } from './sync.ts'
@@ -194,7 +195,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!(await doorAllowed())) throw new Error('The door for other machines is turned off in this Chat Board’s settings')
       let token = await orca.storage.get(REMOTE_TOKEN_KEY)
       if (typeof token !== 'string' || !token) await orca.storage.set(REMOTE_TOKEN_KEY, (token = newToken()))
-      const opened = await openDoor(handlers, token as string)
+      // The port it last opened on: the usual one may be held back by Windows, and a door that
+      // stays where it was keeps a board on another machine going while this worker reloads.
+      const lastPort = await orca.storage.get(REMOTE_PORT_KEY)
+      const opened = await openDoor(handlers, token as string, typeof lastPort === 'number' && lastPort > 0 ? lastPort : undefined)
+      if (opened.door.port !== lastPort) await orca.storage.set(REMOTE_PORT_KEY, opened.door.port)
       orca.log(`answering a board on another machine at ${opened.door.address}:${opened.door.port}`)
       return opened
     })().catch((err) => {
@@ -228,7 +233,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     return answerDoor()
   })
   // Asked for before: the door opens again with the worker, so that board goes on without asking.
-  void orca.storage.get(REMOTE_TOKEN_KEY).then((token) => (token ? openRemote() : null)).catch(() => undefined)
+  void orca.storage
+    .get(REMOTE_TOKEN_KEY)
+    .then((token) => (token ? openRemote() : null))
+    .catch((err) => orca.log(`the door for other machines did not open: ${(err as Error).message}`))
   orca.settings.onDidChange(() => void doorAllowed().then((allowed) => (allowed ? null : closeRemote())))
   /** Tells every panel of a change: this Orca's, and the boards listening at the door. */
   const post = (name: 'board.changed', payload: BoardView): void => {
