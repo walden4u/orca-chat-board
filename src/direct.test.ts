@@ -106,6 +106,82 @@ test('a door that fails mid-request: a message is not typed twice, a read is ask
   assert.deepEqual(await askServer('local.chat-board', 'board.get', {}, quiet), { via: 'cli', name: 'board.get' })
 })
 
+/** A door that takes numbered requests, as the server's worker does now. */
+const numbered = { address: '100.64.0.9', port: 4927, token: 'secret', run: 'r1' }
+type Said = { name: string; once?: string; again?: boolean; of?: string }
+
+/** Requests as the door hears them; `lose` says which ones get no answer (the line dropped it). */
+function losingDoor(lose: (said: Said, n: number) => boolean, answer: (said: Said) => unknown = () => ({ ok: true, result: 'done', run: 'r1' })): Said[] {
+  const heard: Said[] = []
+  globalThis.fetch = (async (_url: string, init?: { body?: string }) => {
+    if (!init?.body) throw new TypeError('no stream here')
+    const said = JSON.parse(init.body) as Said
+    if (said.name === 'trace') return new Response(JSON.stringify({ ok: true, result: null, run: 'r1' }), { status: 200 })
+    heard.push(said)
+    if (lose(said, heard.length)) throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    return new Response(JSON.stringify(answer(said)), { status: 200 })
+  }) as unknown as typeof fetch
+  return heard
+}
+
+test('an answer that is lost: the message is asked for again by the same number, not through the CLI', async () => {
+  const asked = fakeCli(numbered)
+  const heard = losingDoor((said, n) => said.name === 'chat.send' && n === 1)
+  await askServer('p', 'board.get', {}, quiet)
+  await settle()
+  heard.length = 0
+  assert.equal(await askServer('p', 'chat.send', { key: 'a', text: 'hi' }, quiet), 'done')
+  assert.equal(heard.length, 2)
+  assert.ok(heard[0]!.once)
+  assert.equal(heard[1]!.once, heard[0]!.once)
+  assert.equal(heard[1]!.again, true)
+  assert.equal(isDirect(), true, 'one lost answer does not give the door up')
+  assert.equal(asked.includes('chat.send'), false)
+})
+
+test('no answer at all: pressing Send again goes by the same number, a new message by another', async () => {
+  fakeCli(numbered)
+  let down = false
+  const heard = losingDoor(() => down)
+  await askServer('p', 'board.get', {}, quiet)
+  await settle()
+  heard.length = 0
+  down = true
+  await assert.rejects(askServer('p', 'chat.send', { key: 'a', text: 'hi' }, quiet), /두 번 들어가지 않습니다/)
+  assert.equal(heard.length, 3)
+  down = false
+  await settle()
+  assert.equal(await askServer('p', 'chat.send', { key: 'a', text: 'hi' }, quiet), 'done')
+  assert.equal(heard[3]!.once, heard[0]!.once)
+  assert.equal(heard[3]!.again, true)
+  await askServer('p', 'chat.send', { key: 'a', text: 'hi' }, quiet)
+  assert.notEqual(heard[4]!.once, heard[0]!.once, 'answered: the same words again are a new message')
+  assert.equal(heard[4]!.again, undefined)
+})
+
+test('the server was loaded again in between: it is said that nobody knows', async () => {
+  fakeCli(numbered)
+  losingDoor((said) => said.name === 'chat.send' && !said.again, (said) =>
+    said.again ? { ok: false, error: 'restarted', restarted: true, run: 'r2' } : { ok: true, result: 'done', run: 'r1' })
+  await askServer('p', 'board.get', {}, quiet)
+  await settle()
+  await assert.rejects(askServer('p', 'chat.send', { key: 'a', text: 'hi' }, quiet), /처리됐는지 확인/)
+})
+
+test('after a break the same door is tried first, before the CLI', async () => {
+  const asked = fakeCli(numbered)
+  let down = false
+  losingDoor(() => down)
+  await askServer('p', 'board.get', {}, quiet)
+  await settle()
+  down = true
+  await askServer('p', 'board.get', {}, quiet).catch(() => undefined)
+  down = false
+  const before = asked.length
+  assert.equal(await askServer('p', 'board.move', { key: 'a' }, quiet), 'done')
+  assert.equal(asked.slice(before).includes('board.move'), false)
+})
+
 test('a token the server no longer takes sends the request the long way and asks for the door again', async () => {
   const asked = fakeCli()
   let taken = true

@@ -4,15 +4,39 @@
 // address, which costs a few milliseconds. Whenever that door does not answer, the CLI is used.
 import { requestRemote } from './cli.ts'
 
-type Door = { url: string; token: string }
+/** `run`: which run of the server's worker answers there (empty: an older one, that cannot be asked twice). */
+type Door = { url: string; token: string; run: string }
 
 let door: Door | null = null
+/** The door that answered last: after a break it is tried again as it was, before the CLI is asked for one. */
+let last: Door | null = null
+let coming: Promise<void> | null = null
+let backAt = 0
 let opening: Promise<void> | null = null
 /** Not asked for again before this time: a server that has no door is not asked on every request. */
 let retryAt = 0
 const RETRY_MS = 60_000
-/** A panel request may take 30 seconds on the server; then the answer still has to come back. */
-const TIMEOUT_MS = 40_000
+/** The same for a server that had one a moment ago: the line was down, not the door. */
+const RETRY_SOON_MS = 10_000
+/**
+ * How long each try waits for an answer. A mobile line drops a connection without a word: then no
+ * answer ever comes on it, while a new connection answers at once. All tries together stay under
+ * the 30 seconds after which the panel gives up. A request still being worked on is not done a
+ * second time (see `once`): the next try waits for the same work.
+ */
+const TRIES_MS = [5000, 7000, 13_000]
+/** For a server that cannot tell a request asked twice: one try. */
+const ONE_TRY_MS = [26_000]
+/** Nothing listens there: the server's worker is most likely being loaded again. */
+const REFUSED_WAIT_MS = 700
+/** The CLI takes seconds: later than this into a request, its answer would come too late. */
+const LATE_MS = 15_000
+const BACK_MS = 4000
+
+/** Requests whose answer never came. The same one asked again (you press Send again) goes by the same number. */
+const unsure = new Map<string, { once: string; of: string; at: number }>()
+const UNSURE_MS = 5 * 60_000
+const newId = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
 /** Asked again with no harm done: when the door fails mid-request, these go the long way at once. */
 const REPEATABLE = new Set(['board.get', 'chat.preview', 'seen.check', 'attach.put', 'attach.drop', 'card.seen', 'judge.tally'])
@@ -31,6 +55,10 @@ export function keyDoor(): { url: string; token: string } | null {
 /** Forgets the door: the server shown has changed. */
 export function forgetDoor(): void {
   door = null
+  last = null
+  coming = null
+  backAt = 0
+  unsure.clear()
   opening = null
   retryAt = 0
   stopListening()
@@ -114,15 +142,19 @@ export function keepListening(log: (line: string) => void): void {
   if (door && !stream) listen(door, log)
 }
 
-async function post(to: Door, name: string, input: unknown): Promise<unknown> {
+type Extra = { once?: string; again?: boolean; of?: string; why?: string }
+
+async function post(to: Door, name: string, input: unknown, ms: number, extra: Extra = {}): Promise<unknown> {
   const res = await fetch(`${to.url}/request`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${to.token}` },
-    body: JSON.stringify({ name, input: input ?? null }),
-    signal: AbortSignal.timeout(TIMEOUT_MS)
+    body: JSON.stringify({ name, input: input ?? null, ...extra }),
+    signal: AbortSignal.timeout(ms)
   })
   if (res.status !== 200) throw Object.assign(new Error(`the server's door answered ${res.status}`), { door: true })
-  const answer = (await res.json()) as { ok?: boolean; result?: unknown; error?: string }
+  const answer = (await res.json()) as { ok?: boolean; result?: unknown; error?: string; run?: string; restarted?: boolean }
+  if (answer.run) to.run = answer.run
+  if (answer.restarted) throw Object.assign(new Error('restarted'), { restarted: true })
   if (answer.ok !== true) throw new Error(answer.error ?? 'the request failed')
   return answer.result
 }
@@ -131,16 +163,16 @@ async function post(to: Door, name: string, input: unknown): Promise<unknown> {
 function open(target: string, log: (line: string) => void): Promise<void> {
   return (opening ??= (async () => {
     try {
-      const said = (await requestRemote(target, 'remote.open', null)) as { address?: string; port?: number; token?: string; error?: string } | null
+      const said = (await requestRemote(target, 'remote.open', null)) as { address?: string; port?: number; token?: string; run?: string; error?: string } | null
       if (!said?.address || !said.port || !said.token) throw new Error(said?.error ?? 'the server has no door (an older Chat Board?)')
-      const found: Door = { url: `http://${said.address}:${said.port}`, token: said.token }
+      const found: Door = { url: `http://${said.address}:${said.port}`, token: said.token, run: said.run ?? '' }
       const began = Date.now()
-      await post(found, 'trace', { message: 'a board on another machine reached the door' })
-      door = found
+      await post(found, 'trace', { message: 'a board on another machine reached the door' }, ONE_TRY_MS[0]!)
+      door = last = found
       log(`talking to the server directly at ${said.address}:${said.port} (${Date.now() - began} ms a request)`)
     } catch (err) {
       const e = err as Error & { cause?: { code?: string } }
-      retryAt = Date.now() + RETRY_MS
+      retryAt = Date.now() + (last ? RETRY_SOON_MS : RETRY_MS)
       log(`no direct way to the server, the orca CLI is used: ${e.cause?.code ?? ''} ${e.message.split('\n').pop()}`.replace('  ', ' '))
     } finally {
       opening = null
@@ -148,23 +180,90 @@ function open(target: string, log: (line: string) => void): Promise<void> {
   })())
 }
 
+/** After a break: the door that answered last, tried on a new connection. All who ask meanwhile wait for the one try. */
+function comeBack(log: (line: string) => void): Promise<void> {
+  return (coming ??= (async () => {
+    const to = last
+    try {
+      if (!to || Date.now() < backAt) return
+      backAt = Date.now() + BACK_MS
+      await post(to, 'trace', { message: 'a board on another machine is back at the door after a break' }, BACK_MS)
+      if (last === to) door = to
+      log('the direct way to the server works again')
+    } catch {
+      // Still down, or the door has moved: the CLI is asked for it.
+    } finally {
+      coming = null
+    }
+  })())
+}
+
+type Failure = Error & { door?: boolean; restarted?: boolean; cause?: { code?: string } }
+const NOT_SURE = '서버의 답을 받지 못했습니다(통신 불안정). 그대로 다시 보내세요. 이미 전달됐으면 두 번 들어가지 않습니다.'
+const LOST = '서버와의 직접 연결이 요청 도중에 끊겼습니다. 처리됐는지 확인한 뒤 다시 시도하세요.'
+
 /** A request to the server's Chat Board: over the door when there is one, else through the CLI. */
 export async function askServer(target: string, name: string, input: unknown, log: (line: string) => void): Promise<unknown> {
+  const began = Date.now()
+  if (!door && last) await comeBack(log)
   const through = door
   if (through) {
-    try {
-      return await post(through, name, input)
-    } catch (err) {
-      const e = err as Error & { door?: boolean; cause?: { code?: string }; name: string }
-      const broken = e.door === true || e.name === 'TypeError' || e.name === 'TimeoutError' || e.name === 'AbortError'
-      // An answer of the handler's own (an error it threw) is the answer.
-      if (!broken) throw err
-      if (door === through) door = null
-      log(`the direct way to the server failed (${e.cause?.code ?? e.message}), back to the orca CLI`)
-      const reached = !(e.cause?.code && NOT_REACHED.has(e.cause.code))
-      // Sent and maybe done there: a message must not be typed into a chat twice.
-      if (reached && !REPEATABLE.has(name)) throw new Error('서버와의 직접 연결이 요청 도중에 끊겼습니다. 처리됐는지 확인한 뒤 다시 시도하세요.')
+    const repeatable = REPEATABLE.has(name)
+    const what = repeatable ? '' : JSON.stringify([name, input ?? null])
+    for (const [k, u] of unsure) if (began - u.at > UNSURE_MS) unsure.delete(k)
+    const before = repeatable ? undefined : unsure.get(what)
+    const once = before?.once ?? newId()
+    const of = before?.of ?? through.run
+    const numbered = !repeatable && !!of
+    const tries = repeatable || numbered ? TRIES_MS : ONE_TRY_MS
+    let reached = !!before
+    let why = before ? 'no answer the last time' : ''
+    let refused = 0
+    for (let n = 0; n < tries.length; n++) {
+      try {
+        const answer = await post(through, name, input, tries[n]!, {
+          ...(numbered ? { once, of } : {}),
+          ...(why ? { again: true, why } : {})
+        })
+        unsure.delete(what)
+        if (n) log(`${name} answered on try ${n + 1} after ${Date.now() - began} ms (${why})`)
+        return answer
+      } catch (err) {
+        const e = err as Failure
+        if (e.restarted) {
+          unsure.delete(what)
+          throw new Error(LOST)
+        }
+        const broken = e.door === true || e.name === 'TypeError' || e.name === 'TimeoutError' || e.name === 'AbortError'
+        // An answer of the handler's own (an error it threw) is the answer.
+        if (!broken) {
+          unsure.delete(what)
+          throw err
+        }
+        why = e.cause?.code ?? e.message
+        if (e.door) {
+          // Another key, or not the door at all: only the server can say, through the CLI.
+          last = null
+          break
+        }
+        if (e.cause?.code && NOT_REACHED.has(e.cause.code)) {
+          // Nothing was asked: once more in a moment, also where one try is all there is.
+          if (refused++ < 2) {
+            await new Promise((done) => setTimeout(done, REFUSED_WAIT_MS))
+            n = Math.min(n, tries.length - 2)
+          }
+        } else reached = true
+      }
     }
+    if (door === through) door = null
+    log(`the direct way to the server failed (${why}), ${name} after ${Date.now() - began} ms`)
+    // Asked and maybe done there: a message must not be typed into a chat twice.
+    if (reached && !repeatable) {
+      if (numbered) unsure.set(what, { once, of, at: Date.now() })
+      if (!opening && Date.now() >= retryAt) void open(target, log)
+      throw new Error(numbered ? NOT_SURE : LOST)
+    }
+    if (Date.now() - began > LATE_MS) throw new Error('서버의 답이 없습니다(통신 불안정). 잠시 뒤 다시 시도하세요.')
   }
   if (!door && !opening && Date.now() >= retryAt) void open(target, log)
   return requestRemote(target, name, input)
