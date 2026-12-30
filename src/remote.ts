@@ -6,6 +6,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
+import { createGzip, gzipSync } from 'node:zlib'
 
 /** `run`: this run of the worker. What was asked of an earlier run cannot be looked up in this one. */
 export type RemoteDoor = { address: string; port: number; token: string; run: string }
@@ -86,6 +87,22 @@ export async function keepOpening(
   }
 }
 
+/** Below this a packed answer is hardly smaller: it still takes one packet. */
+const PACK_FROM_CHARS = 1000
+
+/**
+ * An answer packed (gzip) for a board that takes it so, which every board does by itself (`fetch`
+ * asks for it and unpacks it). The whole board goes over every few seconds: 134 KB as it is, 17 KB
+ * packed, on what may be a mobile line. Null when it goes as it is.
+ */
+export function packed(text: string, accepts: string | undefined): Uint8Array | null {
+  return text.length >= PACK_FROM_CHARS && takesGzip(accepts) ? gzipSync(text) : null
+}
+
+export function takesGzip(accepts: string | undefined): boolean {
+  return /\bgzip\b(?!\s*;\s*q=0(?:\.0*)?\s*(?:,|$))/i.test(accepts ?? '')
+}
+
 /** A request that took this long at the door is written in the log. */
 const SLOW_MS = 5000
 
@@ -110,8 +127,10 @@ export function openDoor(handlers: Map<string, RemoteHandler>, token: string, po
   const once = onceOnly()
   const server = createServer((req, res) => {
     const answer = (status: number, body: unknown): void => {
-      res.writeHead(status, { 'content-type': 'application/json' })
-      res.end(JSON.stringify(body))
+      const text = JSON.stringify(body)
+      const small = packed(text, req.headers['accept-encoding'])
+      res.writeHead(status, { 'content-type': 'application/json', ...(small ? { 'content-encoding': 'gzip' } : {}) })
+      res.end(small ?? text)
     }
     // Alt+K pressed in the server's web client, shown in a browser tab on the other machine: that
     // page takes the key before Orca sees it, so it posts it here (a plain no-cors fetch, which can
@@ -142,10 +161,18 @@ export function openDoor(handlers: Map<string, RemoteHandler>, token: string, po
     const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? ''
     if (!sameToken(given, token)) return answer(401, { ok: false, error: 'unauthorized' })
     if (req.method === 'GET' && req.url === '/events') {
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
-      res.write(': open\n\n')
-      listeners.add(res)
-      req.on('close', () => listeners.delete(res))
+      const zip = takesGzip(req.headers['accept-encoding']) ? createGzip() : null
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(zip ? { 'content-encoding': 'gzip' } : {}) })
+      zip?.on('error', () => undefined)
+      zip?.pipe(res)
+      // Each event is pushed out at once: the packer would otherwise hold it back for more to come.
+      const listener = zip ? { write: (text: string) => (zip.write(text), zip.flush()), end: () => zip.end() } : res
+      listener.write(': open\n\n')
+      listeners.add(listener)
+      req.on('close', () => {
+        listeners.delete(listener)
+        zip?.destroy()
+      })
       return
     }
     if (req.method !== 'POST' || req.url !== '/request') return answer(404, { ok: false, error: 'not found' })

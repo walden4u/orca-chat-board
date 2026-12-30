@@ -58,12 +58,12 @@ declare module 'node:http' {
   type Incoming = {
     method?: string
     url?: string
-    headers: { authorization?: string }
+    headers: { authorization?: string; 'accept-encoding'?: string }
     on(event: 'data', listener: (chunk: Uint8Array) => void): void
     on(event: 'end' | 'close', listener: () => void): void
     destroy(): void
   }
-  type Outgoing = { writeHead(status: number, headers: Record<string, string>): void; write(text: string): void; end(body?: string): void }
+  type Outgoing = { writeHead(status: number, headers: Record<string, string>): void; write(text: string): void; end(body?: string | Uint8Array): void }
   type Server = {
     close(): void
     closeAllConnections(): void
@@ -74,6 +74,19 @@ declare module 'node:http' {
     unref(): void
   }
   export function createServer(listener: (req: Incoming, res: Outgoing) => void): Server
+}
+
+declare module 'node:zlib' {
+  export function gzipSync(data: string): Uint8Array
+  export function gunzipSync(data: Uint8Array): Uint8Array & { toString(encoding: 'utf8'): string }
+  export function createGzip(): {
+    write(text: string): void
+    flush(): void
+    end(): void
+    destroy(): void
+    pipe(to: unknown): void
+    on(event: 'error', listener: (err: Error) => void): void
+  }
 }
 
 declare module 'node:sqlite' {
