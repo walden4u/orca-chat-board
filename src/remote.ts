@@ -58,6 +58,34 @@ export function onceOnly(now: () => number = Date.now): (id: string, work: () =>
   }
 }
 
+/**
+ * Opens the door when the worker starts, and goes on trying. Right after Orca loads the worker
+ * again it may refuse the storage for a moment ("not enabled with current consent"), and at
+ * Windows' start Tailscale may not be up: tried once, the door stayed shut until another machine
+ * asked for it the slow way. `open` answers when it is open, or when none is wanted.
+ */
+export async function keepOpening(
+  open: () => Promise<unknown>,
+  log: (line: string) => void,
+  wait: (ms: number) => Promise<void> = (ms) =>
+    new Promise((done) => {
+      const timer = setTimeout(done, ms) as { unref?: () => void }
+      timer.unref?.()
+    })
+): Promise<void> {
+  let said = ''
+  for (let ms = 500; ; ms = Math.min(ms * 2, 30_000)) {
+    try {
+      await open()
+      return
+    } catch (err) {
+      const why = (err as Error).message
+      if (why !== said) log(`the door for other machines did not open, trying again: ${(said = why)}`)
+    }
+    await wait(ms)
+  }
+}
+
 /** A request that took this long at the door is written in the log. */
 const SLOW_MS = 5000
 

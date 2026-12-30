@@ -1,6 +1,6 @@
 // The door for a board on another machine: what a request asked twice does.
 import { assert, test } from 'orca/testing'
-import { onceOnly, type Answer } from './remote.ts'
+import { keepOpening, onceOnly, type Answer } from './remote.ts'
 
 test('a request asked again is done once: it waits for the same work, and later hears the same answer', async () => {
   let done = 0
@@ -28,4 +28,20 @@ test('answers are forgotten after a while', () => {
   assert.equal(once('a', work).known, true)
   now = 11 * 60_000
   assert.equal(once('a', work).known, false)
+})
+
+test('a door that does not open at first is tried until it does, each reason logged once', async () => {
+  const said: string[] = []
+  const waits: number[] = []
+  let n = 0
+  await keepOpening(
+    async () => {
+      if (++n < 4) throw new Error(n < 3 ? 'not enabled with current consent' : 'no Tailscale address')
+    },
+    (line) => said.push(line),
+    async (ms) => void waits.push(ms)
+  )
+  assert.equal(n, 4)
+  assert.deepEqual(waits, [500, 1000, 2000])
+  assert.equal(said.length, 2)
 })

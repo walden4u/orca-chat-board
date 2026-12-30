@@ -46,7 +46,7 @@ import {
 } from './cli.ts'
 import { applyToolCall, monitorView, onRun, type StoredMonitor } from './monitor.ts'
 import { dropAttachment, putAttachment, saveAttachment } from './attach.ts'
-import { newToken, openDoor, type OpenDoor, type RemoteDoor, type RemoteHandler } from './remote.ts'
+import { keepOpening, newToken, openDoor, type OpenDoor, type RemoteDoor, type RemoteHandler } from './remote.ts'
 
 /** Storage key of the token a board on another machine must send; there once that board asked. */
 const REMOTE_TOKEN_KEY = 'remoteToken'
@@ -233,10 +233,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     return answerDoor()
   })
   // Asked for before: the door opens again with the worker, so that board goes on without asking.
-  void orca.storage
-    .get(REMOTE_TOKEN_KEY)
-    .then((token) => (token ? openRemote() : null))
-    .catch((err) => orca.log(`the door for other machines did not open: ${(err as Error).message}`))
+  void keepOpening(
+    async () => ((await orca.storage.get(REMOTE_TOKEN_KEY)) && (await doorAllowed()) ? openRemote() : null),
+    (line) => orca.log(line)
+  )
   orca.settings.onDidChange(() => void doorAllowed().then((allowed) => (allowed ? null : closeRemote())))
   /** Tells every panel of a change: this Orca's, and the boards listening at the door. */
   const post = (name: 'board.changed', payload: BoardView): void => {
