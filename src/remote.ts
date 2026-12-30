@@ -7,7 +7,8 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 
-export type RemoteDoor = { address: string; port: number; token: string }
+/** `run`: this run of the worker. What was asked of an earlier run cannot be looked up in this one. */
+export type RemoteDoor = { address: string; port: number; token: string; run: string }
 export type RemoteHandler = (input: never) => unknown
 
 /** Tried first, so the door stays where it was when the worker is loaded again. */
@@ -36,6 +37,30 @@ function sameToken(given: string, token: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
+/** What a request answered: kept a while, for a board that asks again because the answer never came. */
+export type Answer = { ok: true; result: unknown } | { ok: false; error: string }
+const KEEP_ANSWERS_MS = 10 * 60_000
+
+/**
+ * Does each numbered request once. A board on a poor line may not hear the answer and asks again
+ * with the same number: it is told the answer kept here, or waits for the one still being worked
+ * on, so a message is never typed into a chat twice.
+ */
+export function onceOnly(now: () => number = Date.now): (id: string, work: () => Promise<Answer>) => { answer: Promise<Answer>; known: boolean } {
+  const kept = new Map<string, { at: number; answer: Promise<Answer> }>()
+  return (id, work) => {
+    for (const [old, k] of kept) if (now() - k.at > KEEP_ANSWERS_MS) kept.delete(old)
+    const before = kept.get(id)
+    if (before) return { answer: before.answer, known: true }
+    const answer = work()
+    kept.set(id, { at: now(), answer })
+    return { answer, known: false }
+  }
+}
+
+/** A request that took this long at the door is written in the log. */
+const SLOW_MS = 5000
+
 /** An open door: where it is, a way to tell the boards listening what changed, and a way to shut it. */
 export type OpenDoor = { door: RemoteDoor; tell(name: string, payload: unknown): void; close(): void }
 
@@ -49,10 +74,12 @@ const PING_MS = 15_000
  * a board on another machine would otherwise have to keep asking for. Rejects when the machine
  * has no tailnet address or no port can be listened on.
  */
-export function openDoor(handlers: Map<string, RemoteHandler>, token: string, port: number = PORT): Promise<OpenDoor> {
+export function openDoor(handlers: Map<string, RemoteHandler>, token: string, port: number = PORT, log: (line: string) => void = () => undefined): Promise<OpenDoor> {
   const address = tailnetAddress()
   if (!address) return Promise.reject(new Error('This machine has no Tailscale address'))
   const listeners = new Set<{ write(text: string): void; end(): void }>()
+  const run = randomBytes(8).toString('hex')
+  const once = onceOnly()
   const server = createServer((req, res) => {
     const answer = (status: number, body: unknown): void => {
       res.writeHead(status, { 'content-type': 'application/json' })
@@ -104,10 +131,33 @@ export function openDoor(handlers: Map<string, RemoteHandler>, token: string, po
     req.on('end', () => {
       void (async () => {
         try {
-          const { name, input } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { name?: unknown; input?: unknown }
+          // `once`: the request's number. `again`: it was asked before, of the run `of`, and no answer came (`why`).
+          const said = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { name?: unknown; input?: unknown; once?: unknown; again?: unknown; of?: unknown; why?: unknown }
+          const { name, input } = said
           const handler = typeof name === 'string' ? handlers.get(name) : undefined
-          if (!handler) return answer(200, { ok: false, error: `no panel handler named ${String(name)}` })
-          answer(200, { ok: true, result: (await handler(input as never)) ?? null })
+          if (!handler) return answer(200, { ok: false, error: `no panel handler named ${String(name)}`, run })
+          const began = Date.now()
+          const work = async (): Promise<Answer> => {
+            try {
+              return { ok: true, result: (await handler(input as never)) ?? null }
+            } catch (err) {
+              return { ok: false, error: (err as Error).message }
+            }
+          }
+          const tell = (how: string): void => log(`${String(name)} asked again from another machine (${String(said.why ?? '').slice(0, 60)}): ${how}`)
+          if (typeof said.once !== 'string' || !said.once) {
+            if (said.again) tell('answered anew')
+            answer(200, { ...(await work()), run })
+          } else if (said.again && said.of !== run) {
+            // Asked of a worker that is gone: whether it was done there is not known here.
+            tell('not done, the worker was loaded again in between')
+            answer(200, { ok: false, error: 'restarted', restarted: true, run })
+          } else {
+            const { answer: result, known } = once(said.once, work)
+            if (said.again) tell(known ? 'done once, the answer told again' : 'it had not arrived before')
+            answer(200, { ...(await result), run })
+          }
+          if (Date.now() - began > SLOW_MS) log(`${String(name)} took ${Date.now() - began} ms at the door`)
         } catch (err) {
           answer(200, { ok: false, error: (err as Error).message })
         }
@@ -150,7 +200,7 @@ export function openDoor(handlers: Map<string, RemoteHandler>, token: string, po
         server.listen(0, address)
       } else reject(err)
     })
-    server.on('listening', () => resolve(open({ address, port: server.address().port, token })))
+    server.on('listening', () => resolve(open({ address, port: server.address().port, token, run })))
     server.listen(port, address)
   })
 }

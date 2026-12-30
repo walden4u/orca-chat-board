@@ -198,7 +198,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // The port it last opened on: the usual one may be held back by Windows, and a door that
       // stays where it was keeps a board on another machine going while this worker reloads.
       const lastPort = await orca.storage.get(REMOTE_PORT_KEY)
-      const opened = await openDoor(handlers, token as string, typeof lastPort === 'number' && lastPort > 0 ? lastPort : undefined)
+      const opened = await openDoor(handlers, token as string, typeof lastPort === 'number' && lastPort > 0 ? lastPort : undefined, (line) => orca.log(line))
       if (opened.door.port !== lastPort) await orca.storage.set(REMOTE_PORT_KEY, opened.door.port)
       orca.log(`answering a board on another machine at ${opened.door.address}:${opened.door.port}`)
       return opened
